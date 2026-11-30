@@ -58,7 +58,7 @@ python -I build_gd_recommendations.py build --limit 100
 
 ## API 使用条件与出处
 
-GD Studio API 文档注明：API **仅供学习参考、禁止商用**；使用时需注明出处 **GD音乐台（music.gdstudio.xyz）**；请求频率上限为每 5 分钟 50 次。工具默认以 7 秒间隔请求，不要并行运行多个查询任务。
+GD Studio API 文档注明：API **仅供学习参考、禁止商用**；使用时需注明出处 **GD音乐台（music.gdstudio.xyz）**；请求频率上限为每 5 分钟 50 次。工具默认以 7 秒间隔请求，不要并行运行多个查询任务。API 文档约束的是接口调用，不代表获得音频、封面、歌词等主站资源的再分发授权；这些资源还需遵守主站自身的使用要求。
 
 Embeat 推荐通过 GD 音乐台页面中的 `types=embeat_by_track` 请求获取。公开 API 文档没有单独列出这个请求参数，因此接口可能随站点调整而变化；本项目不代表 GD Studio 官方客户端。
 
