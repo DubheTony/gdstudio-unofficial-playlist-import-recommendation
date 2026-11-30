@@ -1,4 +1,4 @@
-# GD音乐台本地歌单工具
+# GD Studio 非官方歌单导入与推荐工具
 
 一组围绕 [GD音乐台](https://music.gdstudio.xyz/) 的本地工具：扫描本地曲库、匹配 GD 音乐源、用 Embeat 生成相似歌曲推荐，再把 JSON 歌单导入当前浏览器。
 
