@@ -1,0 +1,12 @@
+# Allowlist only source, tests, and reader-facing documentation.
+# Local inventories, seed lists, matches, playlists, caches, logs, and history stay untracked.
+*
+!/.gitignore
+!/README.md
+!/gd-embeat-import.user.js
+!/test_importer.js
+!/music_seeds.py
+!/test_music_seeds.py
+!/match_gdstudio.py
+!/test_gdstudio_matching.py
+!/build_gd_recommendations.py

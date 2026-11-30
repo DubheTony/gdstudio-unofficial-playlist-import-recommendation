@@ -1,0 +1,78 @@
+# GD音乐台本地歌单工具
+
+一组围绕 [GD音乐台](https://music.gdstudio.xyz/) 的本地工具：扫描本地曲库、匹配 GD 音乐源、用 Embeat 生成相似歌曲推荐，再把 JSON 歌单导入当前浏览器。
+
+## 包含的工具
+
+- **`gd-embeat-import.user.js`**：预览 GD Studio 匹配结果或 Embeat 推荐 JSON，确认后在当前浏览器新建或追加本地歌单；可导出歌单备份。
+- **`music_seeds.py`**：只读本地音频标签和文件名，生成曲库盘点与可编辑的推荐种子清单。必须显式指定音乐目录；不上传音频文件。
+- **`match_gdstudio.py`**：将曲库元数据与 GD 音乐源搜索结果匹配，输出匹配明细和可导入歌单。
+- **`build_gd_recommendations.py`**：按已匹配曲目查询 Embeat 相似歌曲，合并、去重并排除曲库已有歌曲，输出可导入 JSON。
+
+## 环境要求
+
+- Python 3.10 或更高版本。
+- 曲库扫描需要 `mutagen`；推荐结果构建需要 `zhconv`：
+
+  ```bash
+  python -m pip install mutagen zhconv
+  ```
+
+- 浏览器中打开 GD 音乐台，并使用支持 UserScript 的脚本管理器安装导入插件。
+- 两个 API 工具需要本机已有的 CDP 桥接服务，地址为 `http://127.0.0.1:3456`，并提供 `/eval?target=...` 接口；此仓库不包含该服务。桥接服务应仅供本机使用，不要暴露到公网。
+
+## 推荐流程
+
+### 1. 扫描并核对种子
+
+```bash
+python -I music_seeds.py scan --music-dir "<音乐目录>"
+```
+
+默认生成 `曲库扫描.json` 和 `种子清单.txt`。打开种子清单，删除不想用于推荐的歌曲，或修正歌名、歌手。曲库盘点文件会包含本机路径、文件名和音频标签；生成结果不要提交到仓库。
+
+### 2. 匹配 GD 音乐源
+
+先在浏览器打开 GD 音乐台，并从本机 CDP 桥接服务取得标签页 `target-id`，再运行：
+
+```bash
+python -I match_gdstudio.py --target-id "<target-id>" --inventory "曲库扫描.json" --interval 7
+```
+
+脚本会生成 `GDStudio匹配明细.csv` 和 `GDStudio歌单_*.json`。在匹配明细中复核标记为 `review` 的候选；输出文件已存在时脚本不会覆盖。
+
+### 3. 获取 Embeat 推荐并生成歌单
+
+```bash
+python -I build_gd_recommendations.py fetch --target-id "<target-id>" --interval 7
+python -I build_gd_recommendations.py build --limit 100
+```
+
+`fetch` 结果缓存在 `_临时/gd-recommend/responses.jsonl`，中断后重跑会跳过已有缓存。示例中的 `--limit 100` 将结果限制为 100 首；输出文件存在时不会覆盖。
+
+### 4. 导入浏览器本地歌单
+
+在 UserScript 管理器中安装 `gd-embeat-import.user.js`，刷新 GD 音乐台，点顶部「导入歌单」，选择生成的 JSON，核对预览后确认保存。
+
+本地歌单保存在当前浏览器的网站存储中，不会同步到 GD 账号；`music.gdstudio.xyz` 和 `music.gdstudio.org` 的存储互相独立。需要迁移时用插件的「备份」导出 JSON。
+
+## API 使用条件与出处
+
+GD Studio API 文档注明：API **仅供学习参考、禁止商用**；使用时需注明出处 **GD音乐台（music.gdstudio.xyz）**；请求频率上限为每 5 分钟 50 次。工具默认以 7 秒间隔请求，不要并行运行多个查询任务。
+
+Embeat 推荐通过 GD 音乐台页面中的 `types=embeat_by_track` 请求获取。公开 API 文档没有单独列出这个请求参数，因此接口可能随站点调整而变化；本项目不代表 GD Studio 官方客户端。
+
+- [GD Studio API 文档](https://music-api.ucds.me/api)
+- [GD Studio 音乐台](https://music.gdstudio.xyz/)
+- [Embeat 项目](https://github.com/gdstudio-org/Embeat)
+
+匹配和推荐请求会向 GD Studio 发送歌曲名、歌手和曲目 ID 等元数据；不会上传本地音频文件。曲库盘点、匹配明细、推荐歌单和缓存可能包含个人曲目及本机文件信息，均为本地生成数据，不属于此仓库的发布文件。
+
+## 测试
+
+```bash
+python -I -B -m unittest discover -s . -p "test_gdstudio_matching.py" -v
+python -I -B -m unittest discover -s . -p "test_music_seeds.py" -v
+node --check gd-embeat-import.user.js
+node test_importer.js
+```
