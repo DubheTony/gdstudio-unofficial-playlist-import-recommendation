@@ -2,6 +2,8 @@
 
 一组围绕 [GD音乐台](https://music.gdstudio.xyz/) 的本地工具：扫描本地曲库、匹配 GD 音乐源、用 Embeat 生成相似歌曲推荐，再把 JSON 歌单导入当前浏览器。
 
+Embeat 推荐模型由 GD Studio 原项目作者开发。本仓库不自研或分发该模型，只调用 GD 音乐台页面当前使用的 Embeat 推荐请求，并提供曲库整理、匹配和本地歌单导入。原项目：[GD Studio/Embeat](https://github.com/gdstudio-org/Embeat)。
+
 ## 包含的工具
 
 - **`gd-embeat-import.user.js`**：预览 GD Studio 匹配结果或 Embeat 推荐 JSON，确认后在当前浏览器新建或追加本地歌单；可导出歌单备份。
