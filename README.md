@@ -56,7 +56,7 @@ python -I build_gd_recommendations.py build --limit 100
 
 从 [Releases](https://github.com/DubheTony/gdstudio-unofficial-playlist-import-recommendation/releases/latest) 下载 `gd-embeat-import.user.js`，在 UserScript 管理器中安装。刷新 GD 音乐台，点顶部「导入歌单」，选择生成的 JSON，核对预览后保存。
 
-在导入的本地歌单里，手机端点歌曲右侧的「⋮」，桌面端打开歌曲的「更多」，再点「移出歌单」。10 秒内可撤销最近一次移出。当前这首歌和正在播放的队列不受影响；下次从这张歌单选歌时使用更新后的曲目。
+在导入的本地歌单里，手机端点歌曲右侧的「⋮」，桌面端打开歌曲的「更多」，再点「移出歌单」。10 秒内可撤销最近一次移出。当前这首歌和正在播放的队列不受影响；下次从这张歌单选歌时使用更新后的曲目。移出最后一首也会保留歌单。
 
 本地歌单保存在当前浏览器的网站存储中，不会同步到 GD 账号；`music.gdstudio.xyz` 和 `music.gdstudio.org` 的存储互相独立。需要迁移时用插件的「备份」导出 JSON。
 

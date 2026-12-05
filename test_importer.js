@@ -8,7 +8,16 @@ assert(!/\b[A-Z]:[\\/](?!\/)/i.test(source), 'published importer must not includ
 const instrumented = source.replace(marker,
   `  window.__gdrTest = { normalizeItem, parseImport, readStore, validName,
     removeStoredTrack: typeof removeStoredTrack === 'function' ? removeStoredTrack : undefined,
-    restoreStoredTrack: typeof restoreStoredTrack === 'function' ? restoreStoredTrack : undefined };\n` + marker);
+    restoreStoredTrack: typeof restoreStoredTrack === 'function' ? restoreStoredTrack : undefined,
+    importInto(data, targetId, name) {
+      preview = data;
+      const target = { value: targetId, options: [], replaceChildren() { this.options = []; },
+        appendChild(option) { this.options.push(option); } };
+      const controls = { '#gdr-target': target, '#gdr-name': { value: name },
+        '#gdr-name-row': {}, '#gdr-status': { dataset: {} } };
+      panel = { querySelector(selector) { return controls[selector]; } };
+      return Promise.resolve(saveImport()).then(() => controls['#gdr-status'].textContent);
+    } };\n` + marker);
 const storage = new Map();
 let blockWrites = false;
 const localStorage = {
@@ -19,7 +28,7 @@ const localStorage = {
   },
 };
 const window = { musicList: [], rem: null, localStorage, location: { href: 'https://music.gdstudio.xyz/' } };
-const document = { querySelector() { return null; } };
+const document = { querySelector() { return null; }, createElement() { return {}; } };
 const fakeTimeout = () => 0;
 new Function('window','document','localStorage','setTimeout','setInterval','console',instrumented)(window,document,localStorage,fakeTimeout,fakeTimeout,console);
 const test = window.__gdrTest;
@@ -72,7 +81,8 @@ assert.equal(typeof test.removeStoredTrack, 'function', 'the importer offers per
 assert.equal(typeof test.restoreStoredTrack, 'function', 'the importer offers track-level undo');
 const out = test.removeStoredTrack('gdr-1', 'netease:1234567890');
 assert.equal(out.refreshed, true);
-assert.deepEqual(saved(), { ...initial, lists: [{ ...initial.lists[0], items: [D, E] }, initial.lists[1]] });
+assert.deepEqual(saved().lists, [{ ...initial.lists[0], items: [D, E] }, initial.lists[1]]);
+assert.deepEqual(saved().meta, initial.meta);
 assert.throws(() => test.removeStoredTrack('gdr-1', 'netease:1234567890'), /歌单/);
 const appended = { ...C, id: '3' };
 const latest = saved();
@@ -114,4 +124,86 @@ assert.equal(storage.get(key), duplicateSnapshot);
 storage.set(key, '{broken-json');
 assert.throws(() => test.removeStoredTrack('gdr-1', 'netease:1234567890'), /JSON/);
 assert.equal(storage.get(key), '{broken-json');
-console.log('Importer and playlist editing checks passed');
+
+async function checkImportDuringEdits() {
+  const fromFile = test.parseImport({ format: initial.format, name: 'New tracks', items: [appended] });
+  window.musicList = [];
+  window.rem = null;
+  setStore(initial);
+  window.confirm = () => {
+    // Another tab can save after the confirmation is rendered but before the user accepts.
+    test.removeStoredTrack('gdr-1', 'netease:1234567890');
+    return true;
+  };
+  const message = await test.importInto(fromFile, 'gdr-2');
+  assert.deepEqual(saved().lists[0].items, [D, E], 'confirming an old import does not resurrect a removed track');
+  assert.deepEqual(saved().lists[1].items, [C]);
+  assert.match(message, /歌单.*已更新/);
+
+  window.confirm = () => true;
+  const lockNames = [];
+  window.navigator = { locks: { async request(name, callback) {
+    lockNames.push(name);
+    return callback();
+  } } };
+  assert.match(await test.importInto(fromFile, 'gdr-2'), /已保存 1 首/);
+  assert.deepEqual(lockNames, [key], 'available Web Locks are used for the confirmed write');
+  assert.deepEqual(saved().lists[0].items, [D, E]);
+  assert.deepEqual(saved().lists[1].items.map(x => x.id), [C.id, appended.id]);
+  assert.deepEqual(saved().meta, initial.meta);
+  assert.deepEqual(saved().lists[1].meta, initial.lists[1].meta);
+}
+
+async function checkUndoCapacity() {
+  const items = Array.from({ length: 200 }, (_, i) => ({ ...C, id: String(i + 1) }));
+  setStore({ ...initial, lists: [{ ...initial.lists[0], items }, initial.lists[1]] });
+  const fromFile = test.parseImport({ format: initial.format, name: 'Later append', items: [{ ...C, id: '201' }] });
+  const removed = test.removeStoredTrack('gdr-1', 'netease:1');
+  window.confirm = () => true;
+  assert.match(await test.importInto(fromFile, 'gdr-1'), /可撤销/, 'reserve capacity for the song still eligible for undo');
+  assert.equal(saved().lists[0].items.length, 199);
+  assert.equal(test.restoreStoredTrack(removed.undo).restored, true);
+  assert.deepEqual(saved().lists[0].items, items);
+
+  const earlier = test.removeStoredTrack('gdr-1', 'netease:1');
+  const later = test.removeStoredTrack('gdr-2', 'netease:1234567890');
+  assert.throws(() => test.restoreStoredTrack(earlier.undo), /不能撤销/);
+  assert.match(await test.importInto(fromFile, 'gdr-1'), /已保存 1 首/);
+  assert.equal(test.restoreStoredTrack(later.undo).restored, true);
+  assert.equal(saved().lists[0].items.at(-1).id, '201');
+
+  setStore({ ...initial, lists: [{ ...initial.lists[0], items }] });
+  const expired = test.removeStoredTrack('gdr-1', 'netease:1');
+  const now = Date.now;
+  Date.now = () => expired.undo.expires + 1;
+  try {
+    assert.throws(() => test.restoreStoredTrack(expired.undo), /不能撤销/);
+    assert.match(await test.importInto(fromFile, 'gdr-1'), /已保存 1 首/);
+    assert.equal(saved().lists[0].items.length, 200);
+  } finally {
+    Date.now = now;
+  }
+}
+
+async function checkEmptyPlaylistBackup() {
+  setStore(initial);
+  test.removeStoredTrack('gdr-2', 'netease:1234567890');
+  const { name, items } = saved().lists[1];
+  const backup = test.parseImport({ format: initial.format, name, items });
+  window.confirm = question => /保存空歌单/.test(question);
+  const before = storage.get(key);
+  assert.match(await test.importInto(backup, 'gdr-1'), /新建本地歌单/);
+  assert.equal(storage.get(key), before, 'an empty backup cannot replace an existing playlist');
+  assert.match(await test.importInto(backup, '', 'Restored empty list'), /已恢复空歌单/);
+  assert.deepEqual(saved().lists[2].items, []);
+  assert.equal(saved().lists[2].name, 'Restored empty list');
+  assert.throws(() => test.parseImport({ format: 'gd-studio-match-v1', items: [] }), /歌单应有/);
+  assert.throws(() => test.parseImport({ format: initial.format, name, items: [{}] }), /没有符合要求/);
+}
+
+checkImportDuringEdits().then(checkUndoCapacity).then(checkEmptyPlaylistBackup).then(() => {
+  console.log('Importer and playlist editing checks passed');
+}).catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});
