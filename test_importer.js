@@ -64,6 +64,25 @@ parsed = test.parseImport({format:'gd-studio-match-v1',name:'GD Studio Matches w
 assert.equal(parsed.items.length,1);
 assert.match(parsed.rejectedDetails[0],/不支持的音乐源/);
 
+// GD reads these from the top-level track when the original audio source fails.
+const nativeEmbeat = { ...A, duration: 275, isrc: 'USAAA1234567' };
+const heard = test.parseImport({format:'gd-studio-match-v1',items:[nativeEmbeat]}).items[0];
+assert.equal(heard.duration, 275, 'Embeat imports must keep the duration used by native fallback');
+assert.equal(heard.isrc, 'USAAA1234567');
+const nested = test.normalizeItem({ ...C, extra_data: { duration: '218', isrc: 'GBBBC2400001' } });
+assert.equal(nested.duration, 218, 'GD-style nested duration must be promoted to the site player’s field');
+assert.equal(nested.isrc, 'GBBBC2400001');
+const malformed = test.normalizeItem({ ...A, duration: -3, isrc: 'not-an-isrc', extra_data: { duration: true } });
+assert.equal(malformed.duration, undefined);
+assert.equal(malformed.isrc, '');
+storage.set('gdr_local_playlists_v1', JSON.stringify({
+  format:'gd-local-playlists-v1', lists:[{id:'gdr-1', name:'Round trip', items:[heard, nested]}],
+}));
+assert.deepEqual(test.readStore().lists[0].items.map(x => [x.duration, x.isrc]), [
+  [275, 'USAAA1234567'], [218, 'GBBBC2400001'],
+]);
+assert.deepEqual(test.normalizeItem(heard), heard);
+
 const key = 'gdr_local_playlists_v1';
 const D = { ...C, source: 'tencent', customMetadata: { keep: true } };
 const E = { ...C, id: '2' };

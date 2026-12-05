@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         GD音乐台本地歌单导入
 // @namespace    https://music.gdstudio.xyz/local-playlists
-// @version      0.3.0
+// @version      0.3.1
 // @description  导入 GD Studio 匹配结果或 Embeat 推荐 JSON，在当前浏览器管理本地歌单
 // @match        https://music.gdstudio.xyz/*
 // @match        https://music.gdstudio.org/*
@@ -47,33 +47,32 @@
     return value;
   }
 
+  function playbackIsrc(value) {
+    var code = typeof value === 'string' ? value.trim().toUpperCase() : '';
+    return /^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$/.test(code) ? code : '';
+  }
+
+  function playbackDuration(value) {
+    if (typeof value !== 'number' && typeof value !== 'string') return 0;
+    var seconds = Number(value);
+    return Number.isFinite(seconds) && seconds >= 1 && seconds <= 86400 ? seconds : 0;
+  }
+
   function normalizeItem(row) {
     if (!row || typeof row !== 'object' || Array.isArray(row)) {
       throw new Error('歌曲条目格式错误');
     }
     var source = text(row.source, '音乐源', true).toLowerCase();
     var id = String(row.id || '').trim();
-    if (source === 'embeat') {
-      if (!/^[A-Za-z0-9]{22}$/.test(id)) throw new Error('Spotify 歌曲 ID 格式错误');
-      return {
-        id: id,
-        name: text(row.name, '歌名', true),
-        artist: text(row.artist, '歌手', true),
-        album: text(row.album, '专辑', false),
-        source: 'embeat',
-        url_id: id,
-        pic_id: id,
-        lyric_id: id,
-        isrc: typeof row.isrc === 'string' && /^[A-Z]{2}[A-Z0-9]{3}\\d{7}$/.test(row.isrc) ? row.isrc : '',
-        pic: null,
-        url: null
-      };
-    }
-    if (GD_STUDIO_SOURCES.indexOf(source) === -1) throw new Error('不支持的音乐源：' + source);
+    var embeat = source === 'embeat';
+    if (embeat && !/^[A-Za-z0-9]{22}$/.test(id)) throw new Error('Spotify 歌曲 ID 格式错误');
+    if (!GD_STUDIO_SOURCES.includes(source)) throw new Error('不支持的音乐源：' + source);
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(id)) throw new Error('GD Studio 曲目 ID 格式错误');
     function ref(value, field) {
-      return value == null || value === '' ? id : text(String(value), field, true);
+      return embeat || value == null || value === '' ? id : text(String(value), field, true);
     }
+    var metadata = row.extra_data && typeof row.extra_data === 'object' && !Array.isArray(row.extra_data)
+      ? row.extra_data : {};
     var item = {
       id: id,
       name: text(row.name, '歌名', true),
@@ -83,16 +82,19 @@
       url_id: ref(row.url_id, '播放 ID'),
       pic_id: ref(row.pic_id, '封面 ID'),
       lyric_id: ref(row.lyric_id, '歌词 ID'),
-      isrc: typeof row.isrc === 'string' && /^[A-Z]{2}[A-Z0-9]{3}\\d{7}$/.test(row.isrc) ? row.isrc : '',
+      isrc: playbackIsrc(row.isrc) || playbackIsrc(metadata.isrc),
       pic: null,
       url: null
     };
-    if (row.extra_data && typeof row.extra_data === 'object' && !Array.isArray(row.extra_data)) {
+    // GD 的自动换源读取曲目顶层的 isrc 和 duration（秒），不是 extra_data。
+    var nestedDuration = playbackDuration(metadata.duration);
+    var duration = playbackDuration(row.duration) || nestedDuration;
+    if (duration) item.duration = Math.floor(duration);
+    if (!embeat) {
       var extra = {};
-      var duration = Number(row.extra_data.duration);
-      if (Number.isFinite(duration) && duration > 0 && duration <= 86400) extra.duration = duration;
-      if (typeof row.extra_data.is_available === 'boolean') extra.is_available = row.extra_data.is_available;
-      if (typeof row.extra_data.release_date === 'string') extra.release_date = text(row.extra_data.release_date, '发行日期', false);
+      if (nestedDuration) extra.duration = nestedDuration;
+      if (typeof metadata.is_available === 'boolean') extra.is_available = metadata.is_available;
+      if (typeof metadata.release_date === 'string') extra.release_date = text(metadata.release_date, '发行日期', false);
       if (Object.keys(extra).length) item.extra_data = extra;
     }
     return item;
