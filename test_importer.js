@@ -6,9 +6,18 @@ const marker = '  var started = Date.now();';
 assert(source.includes(marker));
 assert(!/\b[A-Z]:[\\/](?!\/)/i.test(source), 'published importer must not include an absolute Windows path');
 const instrumented = source.replace(marker,
-  '  window.__gdrTest = { normalizeItem, parseImport, readStore, validName };\n' + marker);
+  `  window.__gdrTest = { normalizeItem, parseImport, readStore, validName,
+    removeStoredTrack: typeof removeStoredTrack === 'function' ? removeStoredTrack : undefined,
+    restoreStoredTrack: typeof restoreStoredTrack === 'function' ? restoreStoredTrack : undefined };\n` + marker);
 const storage = new Map();
-const localStorage = {getItem(k) { return storage.get(k) || null; }, setItem(k,v) { storage.set(k,v); }};
+let blockWrites = false;
+const localStorage = {
+  getItem(k) { return storage.get(k) || null; },
+  setItem(k, v) {
+    if (blockWrites) throw new Error('storage unavailable');
+    storage.set(k, v);
+  },
+};
 const window = { musicList: [], rem: null, localStorage, location: { href: 'https://music.gdstudio.xyz/' } };
 const document = { querySelector() { return null; } };
 const fakeTimeout = () => 0;
@@ -45,4 +54,64 @@ assert.equal(parsed.items[0].pic_id,'cover-1');
 parsed = test.parseImport({format:'gd-studio-match-v1',name:'GD Studio Matches with invalid row',items:[C,{...C,source:'https://evil.invalid'}]});
 assert.equal(parsed.items.length,1);
 assert.match(parsed.rejectedDetails[0],/不支持的音乐源/);
-console.log('Importer parsing and storage validation passed');
+
+const key = 'gdr_local_playlists_v1';
+const D = { ...C, source: 'tencent', customMetadata: { keep: true } };
+const E = { ...C, id: '2' };
+const setStore = data => storage.set(key, JSON.stringify(data));
+const saved = () => JSON.parse(storage.get(key));
+const initial = {
+  format: 'gd-local-playlists-v1', meta: { keep: 'raw' },
+  lists: [
+    { id: 'gdr-1', name: 'Editable', items: [D, C, E] },
+    { id: 'gdr-2', name: 'Other', items: [C], meta: { keep: true } },
+  ],
+};
+setStore(initial);
+assert.equal(typeof test.removeStoredTrack, 'function', 'the importer offers persisted track removal');
+assert.equal(typeof test.restoreStoredTrack, 'function', 'the importer offers track-level undo');
+const out = test.removeStoredTrack('gdr-1', 'netease:1234567890');
+assert.equal(out.refreshed, true);
+assert.deepEqual(saved(), { ...initial, lists: [{ ...initial.lists[0], items: [D, E] }, initial.lists[1]] });
+assert.throws(() => test.removeStoredTrack('gdr-1', 'netease:1234567890'), /歌单/);
+const appended = { ...C, id: '3' };
+const latest = saved();
+latest.lists[0].items.push(appended);
+setStore(latest);
+assert.equal(test.restoreStoredTrack(out.undo).restored, true);
+assert.deepEqual(saved().lists[0].items, [D, C, E, appended]);
+assert.equal(test.restoreStoredTrack(out.undo).restored, false);
+assert.deepEqual(saved().lists[0].items, [D, C, E, appended]);
+
+const last = test.removeStoredTrack('gdr-2', 'netease:1234567890');
+assert.deepEqual(saved().lists[1], { ...initial.lists[1], items: [] });
+assert.equal(test.restoreStoredTrack(last.undo).restored, true);
+assert.deepEqual(saved().lists[1], initial.lists[1]);
+
+const playingQueue = [D, C, E, appended];
+const history = [0, 1];
+window.musicList = [null, { item: playingQueue }, null, { item: [C] }, { _gdrId: 'gdr-1', item: playingQueue }];
+window.rem = { playlist: 4, dislist: 3, playid: 1, prevPlayIds: history };
+const snapshot = storage.get(key);
+blockWrites = true;
+assert.throws(() => test.removeStoredTrack('gdr-1', 'netease:1234567890'), /storage unavailable/);
+assert.equal(storage.get(key), snapshot);
+assert.equal(window.musicList[4].item, playingQueue);
+assert.equal(window.rem.playlist, 4);
+blockWrites = false;
+assert.equal(test.removeStoredTrack('gdr-1', 'netease:1234567890').refreshed, true);
+assert.deepEqual(window.musicList[4].item.map(x => x.id), [D.id, E.id, appended.id]);
+assert.equal(window.rem.playlist, 1);
+assert.equal(window.rem.playid, 1);
+assert.equal(window.rem.prevPlayIds, history);
+assert.equal(window.musicList[1].item, playingQueue);
+assert.equal(window.musicList[1].item[1], C);
+
+setStore({ ...initial, lists: [{ ...initial.lists[0], items: [C, C] }] });
+const duplicateSnapshot = storage.get(key);
+assert.throws(() => test.removeStoredTrack('gdr-1', 'netease:1234567890'), /曲目/);
+assert.equal(storage.get(key), duplicateSnapshot);
+storage.set(key, '{broken-json');
+assert.throws(() => test.removeStoredTrack('gdr-1', 'netease:1234567890'), /JSON/);
+assert.equal(storage.get(key), '{broken-json');
+console.log('Importer and playlist editing checks passed');

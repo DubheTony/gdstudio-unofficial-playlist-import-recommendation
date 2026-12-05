@@ -6,7 +6,7 @@ Embeat 推荐模型由 GD Studio 原项目作者开发。本仓库不自研或�
 
 ## 包含的工具
 
-- **`gd-embeat-import.user.js`**：预览 GD Studio 匹配结果或 Embeat 推荐 JSON，确认后在当前浏览器新建或追加本地歌单；可导出歌单备份。
+- **[gd-embeat-import.user.js](gd-embeat-import.user.js)**：把 GD Studio 匹配结果或 Embeat 推荐 JSON 导入浏览器本地歌单，可追加、逐首移出和导出备份。
 - **`music_seeds.py`**：只读本地音频标签和文件名，生成曲库盘点与可编辑的推荐种子清单。必须显式指定音乐目录；不上传音频文件。
 - **`match_gdstudio.py`**：将曲库元数据与 GD 音乐源搜索结果匹配，输出匹配明细和可导入歌单。
 - **`build_gd_recommendations.py`**：按已匹配曲目查询 Embeat 相似歌曲，合并、去重并排除曲库已有歌曲，输出可导入 JSON。
@@ -52,9 +52,11 @@ python -I build_gd_recommendations.py build --limit 100
 
 `fetch` 结果缓存在 `_临时/gd-recommend/responses.jsonl`，中断后重跑会跳过已有缓存。示例中的 `--limit 100` 将结果限制为 100 首；输出文件存在时不会覆盖。
 
-### 4. 导入浏览器本地歌单
+### 4. 导入和管理本地歌单
 
-在 UserScript 管理器中安装 `gd-embeat-import.user.js`，刷新 GD 音乐台，点顶部「导入歌单」，选择生成的 JSON，核对预览后确认保存。
+从 [Releases](https://github.com/DubheTony/gdstudio-unofficial-playlist-import-recommendation/releases/latest) 下载 `gd-embeat-import.user.js`，在 UserScript 管理器中安装。刷新 GD 音乐台，点顶部「导入歌单」，选择生成的 JSON，核对预览后保存。
+
+在导入的本地歌单里，手机端点歌曲右侧的「⋮」，桌面端打开歌曲的「更多」，再点「移出歌单」。10 秒内可撤销最近一次移出。当前这首歌和正在播放的队列不受影响；下次从这张歌单选歌时使用更新后的曲目。
 
 本地歌单保存在当前浏览器的网站存储中，不会同步到 GD 账号；`music.gdstudio.xyz` 和 `music.gdstudio.org` 的存储互相独立。需要迁移时用插件的「备份」导出 JSON。
 

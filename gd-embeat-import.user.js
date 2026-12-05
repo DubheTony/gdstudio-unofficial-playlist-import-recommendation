@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         GD音乐台本地歌单导入
 // @namespace    https://music.gdstudio.xyz/local-playlists
-// @version      0.2.0
-// @description  导入 GD Studio 匹配结果或 Embeat 推荐歌单，在当前浏览器创建本地歌单
+// @version      0.3.0
+// @description  导入 GD Studio 匹配结果或 Embeat 推荐 JSON，在当前浏览器管理本地歌单
 // @match        https://music.gdstudio.xyz/*
 // @match        https://music.gdstudio.org/*
 // @run-at       document-idle
@@ -21,6 +21,8 @@
   var MAX_FILE_BYTES = 2 * 1024 * 1024;
   var MAX_ITEMS = 200;
   var MAX_LISTS = 20;
+  var UNDO_MS = 10000;
+  var noticeTimer = null;
   var panel = null;
   var preview = null;
   var error = '';
@@ -96,7 +98,7 @@
     return item;
   }
 
-  function readStore() {
+  function readStore(keepRaw) {
     var raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return { format: FORMAT, lists: [] };
     var store = JSON.parse(raw);
@@ -108,11 +110,114 @@
         throw new Error('已有歌单数据异常；为防丢失，已停止写入');
       }
       validName(list.name);
-      list.items = list.items.map(normalizeItem);
+      var items = list.items.map(normalizeItem);
+      if (!keepRaw) list.items = items;
     });
-    // 读旧版 Embeat 存储时只做内存迁移，只有用户下一次保存才写回新版格式。
-    store.format = FORMAT;
+    // 编辑时保留未触及的字段和旧格式；常规读取仍返回规范化后的数据。
+    if (!keepRaw) store.format = FORMAT;
     return store;
+  }
+
+  function trackKey(item) {
+    return String(item.source).trim().toLowerCase() + ':' + String(item.id).trim();
+  }
+
+  function findEditableList(store, id) {
+    var lists = store.lists.filter(function (list) { return list.id === id; });
+    if (lists.length !== 1) throw new Error('无法定位这张本地歌单，请重新打开歌单');
+    return lists[0];
+  }
+
+  function removeStoredTrack(listId, key) {
+    var store = readStore(true);
+    var list = findEditableList(store, listId);
+    var keys = list.items.map(trackKey);
+    var index = keys.indexOf(key);
+    if (index < 0) throw new Error('这首歌已不在当前歌单');
+    if (keys.lastIndexOf(key) !== index) throw new Error('歌单中有重复的曲目 ID，未移出');
+    var undo = { listId: listId, key: key, item: list.items[index], index: index,
+      before: keys[index - 1], after: keys[index + 1] };
+    list.items.splice(index, 1);
+    return { undo: undo, refreshed: commitPlaylistEdit(store, list) };
+  }
+
+  function restoreStoredTrack(record) {
+    var store = readStore(true);
+    var list = findEditableList(store, record.listId);
+    var keys = list.items.map(trackKey);
+    if (keys.includes(record.key)) return { restored: false, refreshed: commitPlaylistEdit(store, list, false) };
+    if (list.items.length >= MAX_ITEMS) throw new Error('歌单已满，无法撤销');
+    var index = keys.indexOf(record.after);
+    if (index < 0) {
+      var previous = keys.indexOf(record.before);
+      index = previous >= 0 ? previous + 1 : Math.min(record.index, keys.length);
+    }
+    list.items.splice(index, 0, record.item);
+    return { restored: true, refreshed: commitPlaylistEdit(store, list) };
+  }
+
+  function commitPlaylistEdit(store, list, save) {
+    var lists = window.musicList;
+    var rem = window.rem;
+    var index = lists.findIndex(function (entry) { return entry && entry._gdrId === list.id; });
+    var items = list.items.map(normalizeItem);
+    var keepQueue = index >= 0 && rem && rem.playlist === index;
+    if (keepQueue && (!lists[1] || !Array.isArray(lists[1].item) || !lists[1].item.length)) {
+      throw new Error('播放队列尚未就绪，请稍后再试');
+    }
+    var refresh = index >= 0 && rem && rem.dislist === index && rem.isMlist !== false
+      ? preparePlaylistRows(items) : null;
+    if (save !== false) localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+    // GD 每次切歌会从 rem.playlist 重新取队列。保留当前队列和 playid，不动音频。
+    if (keepQueue) rem.playlist = 1;
+    if (index >= 0) lists[index].item = items;
+    try {
+      if (refresh) refresh();
+      if (keepQueue && typeof window.refreshSheet === 'function') window.refreshSheet();
+      if (panel) renderTargets();
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function preparePlaylistRows(items) {
+    var main = $('#main-list');
+    var rem = window.rem;
+    var container = rem.mainList && rem.mainList[0];
+    if (!main || !container || !main.contains(container) || typeof window.jQuery !== 'function' ||
+        typeof window.addListhead !== 'function' || typeof window.addListbar !== 'function' ||
+        typeof window.addItem !== 'function') throw new Error('当前页面无法更新歌单，请刷新后再试');
+    var draft = document.createElement('div');
+    var previousList = rem.mainList;
+    // 先用站点的行模板生成新列表。保存成功才替换页面，不调用会回顶或自动播放的 loadList。
+    rem.mainList = window.jQuery(draft);
+    try {
+      window.addListhead();
+      if (!items.length) window.addListbar('nodata');
+      items.forEach(function (item, i) { window.addItem(i + 1, item.name, item.artist, item.album, item.has_hires); });
+    } finally {
+      rem.mainList = previousList;
+    }
+    var nativeY = main.scrollTop;
+    var customY = -(parseFloat(container.style.top) || 0);
+    return function () {
+      var queue = window.musicList[1];
+      var playing = queue && queue.item && queue.item[rem.playid];
+      rem.playingIndex = playing && rem.paused !== true
+        ? items.findIndex(function (item) { return trackKey(item) === trackKey(playing); }) : -1;
+      var row = rem.playingIndex >= 0 && $('.list-item[data-no="' + rem.playingIndex + '"]', draft);
+      if (row) row.classList.add('list-playing');
+      container.replaceChildren.apply(container, Array.from(draft.childNodes));
+      var scroll = window.jQuery(main);
+      if (container.classList.contains('mCSB_container') && typeof scroll.mCustomScrollbar === 'function') {
+        scroll.mCustomScrollbar('update');
+        if (customY > 0 && customY !== -(parseFloat(container.style.top) || 0)) {
+          scroll.mCustomScrollbar('scrollTo', customY, { scrollInertia: 0, timeout: 0, callbacks: false });
+        }
+      }
+      main.scrollTop = nativeY;
+    };
   }
 
   function siteReady() {
@@ -405,9 +510,133 @@
     if (error) status(error, 'error');
   }
 
+  function editError(error) {
+    if (error instanceof SyntaxError) return '本地歌单数据格式异常';
+    if (error && /^(QuotaExceededError|SecurityError)$/.test(error.name)) return '浏览器无法保存歌单';
+    return error && error.message || '请稍后再试';
+  }
+
+  function showPlaylistNotice(message, record) {
+    clearTimeout(noticeTimer);
+    var old = $('#gdr-playlist-notice');
+    if (old) old.remove();
+    var notice = document.createElement('div');
+    notice.id = 'gdr-playlist-notice';
+    var text = document.createElement('span');
+    text.setAttribute('role', 'status');
+    text.textContent = message;
+    notice.appendChild(text);
+    if (record) {
+      var expires = Date.now() + UNDO_MS;
+      var undo = document.createElement('button');
+      undo.type = 'button';
+      undo.textContent = '撤销';
+      undo.addEventListener('keydown', function (event) { event.stopPropagation(); });
+      undo.addEventListener('click', function () {
+        if (!notice.isConnected || Date.now() >= expires) { notice.remove(); return; }
+        try {
+          var result = restoreStoredTrack(record);
+          var message = result.restored ? '已恢复《' + record.item.name + '》' : '这首歌已在歌单中';
+          showPlaylistNotice(message + (result.refreshed ? '' : '，请重新打开歌单查看'));
+        } catch (e) {
+          text.textContent = '未能撤销：' + editError(e);
+        }
+      });
+      notice.appendChild(undo);
+    }
+    document.body.appendChild(notice);
+    noticeTimer = setTimeout(function () { notice.remove(); }, record ? UNDO_MS : 3500);
+  }
+
+  function bindRemoveAction(layer, dialog, layerIndex, listId, key) {
+    var button = $('.gdr-remove-track', dialog);
+    if (!button) return;
+    var feedback = $('.gdr-track-edit-error', dialog);
+    button.addEventListener('click', function () {
+      try {
+        var rem = window.rem;
+        var current = rem && window.musicList[rem.dislist];
+        if (!current || current._gdrId !== listId || rem.isMlist === false) {
+          throw new Error('歌单已切换，请重新打开歌曲菜单');
+        }
+        var result = removeStoredTrack(listId, key);
+        layer.close(layerIndex);
+        showPlaylistNotice('已移出《' + result.undo.item.name + '》' +
+          (result.refreshed ? '' : '，请重新打开歌单查看'), result.undo);
+      } catch (e) {
+        feedback.textContent = '未移出：' + editError(e);
+        feedback.hidden = false;
+      }
+    });
+  }
+
+  function installSongMenu() {
+    var showInfo = window.musicInfo;
+    var layer = window.layer;
+    if (typeof showInfo !== 'function' || showInfo.gdrPlaylistEdit || !layer ||
+        typeof layer.open !== 'function' || typeof layer.close !== 'function') return;
+    if (!$('#gdr-song-edit-style')) {
+      var style = document.createElement('style');
+      style.id = 'gdr-song-edit-style';
+      style.textContent = [
+        '.gdr-song-dialog .layui-layer-content{overflow-wrap:anywhere}',
+        '.gdr-song-dialog .info-btn,.gdr-song-dialog .info-btn-ai{white-space:nowrap}',
+        '.gdr-song-edit{margin-top:12px;padding-top:10px;border-top:1px solid #ddd}',
+        '.gdr-song-edit .gdr-remove-track{box-sizing:border-box;width:100%;min-height:44px;padding:8px 12px;border:1px solid #dfb7b2;border-radius:6px;background:#fff4f1;color:#902c22;font:inherit;font-weight:600;cursor:pointer}',
+        '.gdr-song-edit .gdr-remove-track:active{background:#ffe4dd}',
+        '.gdr-song-edit .gdr-track-edit-error{margin-top:6px;color:#902c22;overflow-wrap:anywhere}',
+        '#gdr-playlist-notice{position:fixed;z-index:19891050;left:50%;bottom:calc(72px + env(safe-area-inset-bottom, 0px));transform:translateX(-50%);display:flex;align-items:center;gap:8px;box-sizing:border-box;width:max-content;max-width:calc(100vw - 24px);min-height:44px;padding:4px 10px 4px 12px;border:1px solid #5d7065;border-radius:8px;background:#202923;color:#f3f7f3;box-shadow:0 3px 14px #0005;font-size:14px}',
+        '#gdr-playlist-notice span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}',
+        '#gdr-playlist-notice button{flex:none;min-height:44px;min-width:56px;padding:0 8px;border:0;border-radius:4px;background:transparent;color:#9bf1b8;font:inherit;font-weight:600;cursor:pointer}',
+        '#gdr-playlist-notice button:focus-visible,.gdr-remove-track:focus-visible{outline:2px solid #388658;outline-offset:2px}'
+      ].join('');
+      document.head.appendChild(style);
+    }
+    function songInfoWithEdit(listIndex, itemIndex) {
+      var rem = window.rem;
+      var list = window.musicList[listIndex];
+      var track = list && list.item && list.item[itemIndex];
+      if (!track || !list._gdrId || !rem || rem.dislist !== listIndex || rem.isMlist === false) {
+        return showInfo.apply(this, arguments);
+      }
+      var listId = list._gdrId, key = trackKey(track);
+      var open = layer.open;
+      // 只扩展这次歌曲详情窗口；不接管原站菜单或其他弹层。
+      function openSongDialog(options) {
+        if (!options || options.type !== 0 || typeof options.content !== 'string' ||
+            !options.content.includes('class="info-btn"')) return open.apply(this, arguments);
+        var success = options.success;
+        var edited = Object.assign({}, options, {
+          skin: (options.skin ? options.skin + ' ' : '') + 'gdr-song-dialog',
+          content: options.content + '<div class="gdr-song-edit"><button type="button" class="gdr-remove-track">移出歌单</button>' +
+            '<div class="gdr-track-edit-error" role="status" hidden></div></div>',
+          success: function (dialog, layerIndex) {
+            if (typeof success === 'function') success.apply(this, arguments);
+            if (dialog && dialog[0]) {
+              var close = $('.layui-layer-close', dialog[0]);
+              if (close && !close.getAttribute('aria-label')) close.setAttribute('aria-label', '关闭歌曲详情');
+              bindRemoveAction(layer, dialog[0], layerIndex, listId, key);
+            }
+          }
+        });
+        if (rem.isMobile) {
+          // 无标题的原站关闭键凸出窗口，窄屏两侧要留出触控空间。
+          edited.maxWidth = Math.min(options.maxWidth || 360, document.documentElement.clientWidth - 40);
+        }
+        return open.call(this, edited);
+      }
+      layer.open = openSongDialog;
+      try { return showInfo.apply(this, arguments); }
+      finally { if (layer.open === openSongDialog) layer.open = open; }
+    }
+    songInfoWithEdit.gdrPlaylistEdit = true;
+    window.musicInfo = songInfoWithEdit;
+  }
+
   function installButton() {
     if (!siteReady()) return;
     syncLists();
+    installSongMenu();
     if ($('#gdr-open-btn')) return;
     var button = document.createElement('span');
     button.id = 'gdr-open-btn';
