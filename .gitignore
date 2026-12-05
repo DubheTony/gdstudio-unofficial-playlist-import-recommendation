@@ -10,4 +10,6 @@
 !/match_gdstudio.py
 !/test_gdstudio_matching.py
 !/build_gd_recommendations.py
+!/convert_netease_playlist.py
+!/test_convert_netease_playlist.py
 !/LICENSE
